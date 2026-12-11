@@ -4,6 +4,7 @@ import { loadConfig } from '../lib/config.js';
 import { createMemoryStore } from '../lib/sessionStore.js';
 import { handleIncomingMessage } from '../lib/botFlow.js';
 import { parseEvolutionWebhook } from '../lib/evolutionClient.js';
+import { resolveTenantConfig, clearTenantCache } from '../lib/tenantResolver.js';
 
 function makeConfig() {
     return loadConfig({
@@ -148,6 +149,7 @@ test('parseEvolutionWebhook ignores groups, own messages, and ignored numbers', 
 
     const parsed = parseEvolutionWebhook({
         event: 'messages.upsert',
+        instance: 'paola',
         data: {
             key: { remoteJid: '584121234567@s.whatsapp.net', fromMe: false, id: 'MSG1' },
             pushName: 'Ana',
@@ -155,9 +157,46 @@ test('parseEvolutionWebhook ignores groups, own messages, and ignored numbers', 
         },
     });
     assert.deepEqual(parsed, {
+        instance: 'paola',
         phone: '584121234567',
         pushName: 'Ana',
         text: 'quiero cita',
         messageId: 'MSG1',
     });
+});
+
+test('resolveTenantConfig loads studio settings dynamically by Evolution instance', async () => {
+    clearTenantCache();
+    const base = loadConfig({
+        UNASPAO_API_URL: 'https://paola-car3.onrender.com',
+        ADMIN_API_TOKEN: 'secret-token',
+        EVOLUTION_API_URL: 'https://evo.example.com',
+        EVOLUTION_API_KEY: 'evo-key',
+    });
+
+    const mockFetch = async (url) => {
+        assert.match(url, /\/api\/v1\/integrations\/bots\/by-instance\/studio_maria$/);
+        return {
+            ok: true,
+            async json() {
+                return {
+                    studio_ulid: '01MARIAULID',
+                    evolution_instance: 'studio_maria',
+                    studio_name: 'María Nails',
+                    owner_name: 'María',
+                    owner_whatsapp: '584141112233',
+                    address: 'CC Sambil',
+                    instagram: '@marianails',
+                    maintenance_days: 21,
+                    schedule: { utc_offset: '-04:00', open_hour: 10, close_hour: 19, work_days: [1, 2, 3, 4, 5] },
+                };
+            },
+        };
+    };
+
+    const tenant = await resolveTenantConfig('studio_maria', base, mockFetch);
+    assert.equal(tenant.unaspao.studioUlid, '01MARIAULID');
+    assert.equal(tenant.evolution.instance, 'studio_maria');
+    assert.equal(tenant.studio.name, 'María Nails');
+    assert.equal(tenant.schedule.openHour, 10);
 });

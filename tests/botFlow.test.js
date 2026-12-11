@@ -1,0 +1,163 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { loadConfig } from '../lib/config.js';
+import { createMemoryStore } from '../lib/sessionStore.js';
+import { handleIncomingMessage } from '../lib/botFlow.js';
+import { parseEvolutionWebhook } from '../lib/evolutionClient.js';
+
+function makeConfig() {
+    return loadConfig({
+        STUDIO_NAME: 'Uñaspao',
+        OWNER_NAME: 'Paola',
+        OWNER_WHATSAPP: '584120000000',
+        UTC_OFFSET: '-04:00',
+        WORK_DAYS: '1,2,3,4,5,6',
+        OPEN_HOUR: '9',
+        CLOSE_HOUR: '18',
+        SLOT_STEP_MINUTES: '60',
+        DAYS_AHEAD: '6',
+    });
+}
+
+function makeMockUnaspao({ busy = [], conflictOnce = false } = {}) {
+    const created = [];
+    let conflicted = false;
+
+    return {
+        created,
+        async getCatalog() {
+            return {
+                currency: { symbol: '$', decimal_places: 2 },
+                services: [
+                    { id: 'svc_acrylic', name: 'Set Acrílico', duration_minutes: 120, public_price: 30 },
+                    { id: 'svc_semi', name: 'Semipermanente', duration_minutes: 60, public_price: 15 },
+                ],
+            };
+        },
+        async getBusySlots() {
+            return { busy };
+        },
+        async createAppointment(payload) {
+            if (conflictOnce && !conflicted) {
+                conflicted = true;
+                const err = new Error('Ese horario ya está ocupado.');
+                err.status = 409;
+                err.code = 'slot_taken';
+                throw err;
+            }
+            created.push(payload);
+            return { ulid: 'appt_1', status: 'pending', service_name: 'Set Acrílico' };
+        },
+    };
+}
+
+test('full booking flow skips busy slots, creates appointment in Render, and notifies Paola', async () => {
+    const config = makeConfig();
+    const store = createMemoryStore();
+    // Monday 2030-03-04 08:00 local (-04:00) = 12:00 UTC
+    const now = new Date('2030-03-04T12:00:00Z');
+    // 09:00-11:00 local (13:00-15:00 UTC) is busy -> first free 2h slot must be 11:00 AM
+    const unaspao = makeMockUnaspao({
+        busy: [{ starts_at: '2030-03-04T13:00:00Z', ends_at: '2030-03-04T15:00:00Z' }],
+    });
+
+    const step1 = await handleIncomingMessage({ phone: '584121111111', pushName: 'Camila', text: 'Hola', config, unaspao, store, now });
+    assert.match(step1.reply, /Bienvenida a \*Uñaspao\*/);
+
+    const step2 = await handleIncomingMessage({ phone: '584121111111', pushName: 'Camila', text: '2', config, unaspao, store, now });
+    assert.match(step2.reply, /Set Acrílico/);
+
+    const step3 = await handleIncomingMessage({ phone: '584121111111', pushName: 'Camila', text: '1', config, unaspao, store, now });
+    assert.match(step3.reply, /Hoy · Lunes 4 mar/);
+
+    const step4 = await handleIncomingMessage({ phone: '584121111111', pushName: 'Camila', text: '1', config, unaspao, store, now });
+    assert.doesNotMatch(step4.reply, /9:00 AM/);
+    assert.doesNotMatch(step4.reply, /10:00 AM/);
+    assert.match(step4.reply, /11:00 AM/);
+
+    const step5 = await handleIncomingMessage({ phone: '584121111111', pushName: 'Camila', text: '1', config, unaspao, store, now });
+    assert.match(step5.reply, /Resumen de tu cita/);
+    assert.match(step5.reply, /11:00 AM/);
+
+    const step6 = await handleIncomingMessage({ phone: '584121111111', pushName: 'Camila', text: '1', config, unaspao, store, now });
+    assert.match(step6.reply, /Cita registrada con éxito, Camila/);
+    assert.match(step6.ownerNotification, /Nueva cita agendada por el Bot/);
+    assert.equal(unaspao.created.length, 1);
+    assert.equal(unaspao.created[0].scheduledAt, '2030-03-04T11:00:00-04:00');
+    assert.equal(unaspao.created[0].serviceUlid, 'svc_acrylic');
+});
+
+test('handles 409 slot_taken race condition gracefully by re-listing free slots', async () => {
+    const config = makeConfig();
+    const store = createMemoryStore();
+    const now = new Date('2030-03-04T12:00:00Z');
+    const unaspao = makeMockUnaspao({ conflictOnce: true });
+
+    await handleIncomingMessage({ phone: '584122222222', pushName: 'Sofía', text: '2', config, unaspao, store, now });
+    await handleIncomingMessage({ phone: '584122222222', pushName: 'Sofía', text: '1', config, unaspao, store, now });
+    await handleIncomingMessage({ phone: '584122222222', pushName: 'Sofía', text: '1', config, unaspao, store, now });
+    await handleIncomingMessage({ phone: '584122222222', pushName: 'Sofía', text: '1', config, unaspao, store, now });
+
+    const retry = await handleIncomingMessage({ phone: '584122222222', pushName: 'Sofía', text: '1', config, unaspao, store, now });
+    assert.match(retry.reply, /acaba de ocuparse/);
+    assert.equal(unaspao.created.length, 0);
+});
+
+test('human handoff pauses bot until user explicitly writes menu', async () => {
+    const config = makeConfig();
+    const store = createMemoryStore();
+    const unaspao = makeMockUnaspao();
+    const now = new Date('2030-03-04T12:00:00Z');
+
+    const handoff = await handleIncomingMessage({ phone: '584123333333', pushName: 'Valeria', text: '4', config, unaspao, store, now });
+    assert.match(handoff.reply, /Le aviso a \*Paola\*/);
+    assert.match(handoff.ownerNotification, /pidió hablar contigo/);
+
+    const silenced = await handleIncomingMessage({ phone: '584123333333', pushName: 'Valeria', text: 'Aquí te mando mi foto', config, unaspao, store, now });
+    assert.equal(silenced.reply, null);
+
+    const resumed = await handleIncomingMessage({ phone: '584123333333', pushName: 'Valeria', text: 'menu', config, unaspao, store, now });
+    assert.match(resumed.reply, /Bienvenida a \*Uñaspao\*/);
+});
+
+test('parseEvolutionWebhook ignores groups, own messages, and ignored numbers', () => {
+    assert.equal(
+        parseEvolutionWebhook({
+            event: 'messages.upsert',
+            data: { key: { remoteJid: '12345@g.us', fromMe: false }, message: { conversation: 'Hola grupo' } },
+        }),
+        null
+    );
+    assert.equal(
+        parseEvolutionWebhook({
+            event: 'messages.upsert',
+            data: { key: { remoteJid: '584121111111@s.whatsapp.net', fromMe: true }, message: { conversation: 'Hola yo' } },
+        }),
+        null
+    );
+    assert.equal(
+        parseEvolutionWebhook(
+            {
+                event: 'messages.upsert',
+                data: { key: { remoteJid: '584129999999@s.whatsapp.net', fromMe: false }, message: { conversation: 'Hola' } },
+            },
+            ['584129999999']
+        ),
+        null
+    );
+
+    const parsed = parseEvolutionWebhook({
+        event: 'messages.upsert',
+        data: {
+            key: { remoteJid: '584121234567@s.whatsapp.net', fromMe: false, id: 'MSG1' },
+            pushName: 'Ana',
+            message: { extendedTextMessage: { text: '  quiero cita  ' } },
+        },
+    });
+    assert.deepEqual(parsed, {
+        phone: '584121234567',
+        pushName: 'Ana',
+        text: 'quiero cita',
+        messageId: 'MSG1',
+    });
+});

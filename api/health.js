@@ -11,6 +11,7 @@ export default function handler(_req, res) {
             evolution: Boolean(config.evolution.apiUrl && config.evolution.instance && config.evolution.apiKey),
             database: Boolean(config.databaseUrl),
             webhookToken: Boolean(config.webhookToken),
+            geminiAi: Boolean(config.gemini.apiKey),
         },
     });
 }

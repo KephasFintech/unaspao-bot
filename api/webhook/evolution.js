@@ -5,6 +5,7 @@ import { createUnaspaoClient } from '../../lib/unaspaoClient.js';
 import { createSessionStore } from '../../lib/sessionStore.js';
 import { resolveTenantConfig } from '../../lib/tenantResolver.js';
 import { handleIncomingMessage } from '../../lib/botFlow.js';
+import { handleWithGemini } from '../../lib/aiAgent.js';
 
 function safeEqual(a, b) {
     const ba = Buffer.from(String(a || ''));
@@ -51,14 +52,41 @@ export default async function handler(req, res) {
     const evolution = createEvolutionClient(tenantConfig);
 
     try {
-        const result = await handleIncomingMessage({
-            phone: incoming.phone,
-            pushName: incoming.pushName,
-            text: incoming.text,
-            config: tenantConfig,
-            unaspao,
-            store: scopedStore,
-        });
+        let result;
+        let engine = 'menu';
+
+        if (tenantConfig.gemini.apiKey) {
+            try {
+                result = await handleWithGemini({
+                    phone: incoming.phone,
+                    pushName: incoming.pushName,
+                    text: incoming.text,
+                    config: tenantConfig,
+                    unaspao,
+                    store: scopedStore,
+                });
+                engine = 'gemini';
+            } catch (aiErr) {
+                console.error('[gemini-fallback]', tenantConfig.evolution.instance, aiErr.message);
+                result = await handleIncomingMessage({
+                    phone: incoming.phone,
+                    pushName: incoming.pushName,
+                    text: incoming.text,
+                    config: tenantConfig,
+                    unaspao,
+                    store: scopedStore,
+                });
+            }
+        } else {
+            result = await handleIncomingMessage({
+                phone: incoming.phone,
+                pushName: incoming.pushName,
+                text: incoming.text,
+                config: tenantConfig,
+                unaspao,
+                store: scopedStore,
+            });
+        }
 
         if (result.reply) {
             await evolution.sendText(incoming.phone, result.reply);
@@ -76,6 +104,7 @@ export default async function handler(req, res) {
 
         return res.status(200).json({
             ok: true,
+            engine,
             studio: tenantConfig.studio.name,
             instance: tenantConfig.evolution.instance,
             replied: Boolean(result.reply),

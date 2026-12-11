@@ -5,6 +5,7 @@ import { createMemoryStore } from '../lib/sessionStore.js';
 import { handleIncomingMessage } from '../lib/botFlow.js';
 import { parseEvolutionWebhook } from '../lib/evolutionClient.js';
 import { resolveTenantConfig, clearTenantCache } from '../lib/tenantResolver.js';
+import { handleWithGemini } from '../lib/aiAgent.js';
 
 function makeConfig() {
     return loadConfig({
@@ -199,4 +200,77 @@ test('resolveTenantConfig loads studio settings dynamically by Evolution instanc
     assert.equal(tenant.evolution.instance, 'studio_maria');
     assert.equal(tenant.studio.name, 'María Nails');
     assert.equal(tenant.schedule.openHour, 10);
+});
+
+test('handleWithGemini calls Render tools to check catalog and book appointment naturally', async () => {
+    const config = { ...makeConfig(), gemini: { apiKey: 'test-key', model: 'gemini-2.5-flash' } };
+    const store = createMemoryStore();
+    const unaspao = makeMockUnaspao();
+    const now = new Date('2030-03-04T12:00:00Z');
+
+    let calls = 0;
+    const mockFetch = async () => {
+        calls += 1;
+        if (calls === 1) {
+            return {
+                ok: true,
+                async json() {
+                    return {
+                        candidates: [
+                            {
+                                content: {
+                                    parts: [
+                                        {
+                                            functionCall: {
+                                                name: 'agendar_cita',
+                                                args: {
+                                                    service_id: 'svc_acrylic',
+                                                    service_name: 'Set Acrílico',
+                                                    nombre_clienta: 'Camila',
+                                                    fecha_hora_iso: '2030-03-04T15:00:00-04:00',
+                                                    hora_legible: 'Lunes 4 mar a las 3:00 PM',
+                                                    precio_cotizado: 30,
+                                                },
+                                            },
+                                        },
+                                    ],
+                                },
+                            },
+                        ],
+                    };
+                },
+            };
+        }
+        return {
+            ok: true,
+            async json() {
+                return {
+                    candidates: [
+                        {
+                            content: {
+                                parts: [{ text: '¡Listo, Camila! ✨ Tu cita de *Set Acrílico* quedó agendada para el lunes a las 3:00 PM 💖' }],
+                            },
+                        },
+                    ],
+                };
+            },
+        };
+    };
+
+    const result = await handleWithGemini({
+        phone: '584121111111',
+        pushName: 'Camila',
+        text: 'Agéndame acrílico hoy a las 3 pm, soy Camila',
+        config,
+        unaspao,
+        store,
+        now,
+        fetchImpl: mockFetch,
+    });
+
+    assert.equal(calls, 2);
+    assert.match(result.reply, /Listo, Camila/);
+    assert.match(result.ownerNotification, /Asistente IA/);
+    assert.equal(unaspao.created.length, 1);
+    assert.equal(unaspao.created[0].serviceUlid, 'svc_acrylic');
 });

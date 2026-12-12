@@ -42,12 +42,11 @@ export default async function handler(req, res) {
             for (const item of due) {
                 const name = item.client_name ? ` *${item.client_name}*` : '';
                 const message = [
-                    `¡Hola${name}! ✨`,
+                    `¡Hola${name}! ✨ Soy *${tenant.studio.ownerName}* de *${tenant.studio.name}* 💅`,
                     '',
-                    `Te escribimos de *${tenant.studio.name}* by ${tenant.studio.ownerName} 💅`,
-                    `Ya se cumplen *${tenant.studio.maintenanceDays} días* desde tu último servicio (*${item.service_name}*) y es el momento ideal para tu mantenimiento y cuidar tu uña natural.`,
+                    `Ya se cumplen *${tenant.studio.maintenanceDays} días* desde tu último set (*${item.service_name}*) y es el momento ideal para tu mantenimiento y cuidar tu uña natural.`,
                     '',
-                    'Responde *2* por aquí si deseas ver los horarios disponibles y agendar tu cita 💖',
+                    'Si quieres que te aparte un huequito esta semana, escríbeme por aquí qué día te queda mejor 💖',
                 ].join('\n');
 
                 try {

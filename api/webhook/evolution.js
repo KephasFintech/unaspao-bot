@@ -54,6 +54,7 @@ export default async function handler(req, res) {
     try {
         let result;
         let engine = 'menu';
+        let fallbackReason = null;
 
         if (tenantConfig.gemini.apiKey) {
             try {
@@ -67,6 +68,7 @@ export default async function handler(req, res) {
                 });
                 engine = 'gemini';
             } catch (aiErr) {
+                fallbackReason = aiErr.message;
                 console.error('[gemini-fallback]', tenantConfig.evolution.instance, aiErr.message);
                 result = await handleIncomingMessage({
                     phone: incoming.phone,
@@ -105,6 +107,7 @@ export default async function handler(req, res) {
         return res.status(200).json({
             ok: true,
             engine,
+            ...(fallbackReason ? { fallbackReason } : {}),
             studio: tenantConfig.studio.name,
             instance: tenantConfig.evolution.instance,
             replied: Boolean(result.reply),

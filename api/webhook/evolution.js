@@ -5,7 +5,7 @@ import { createUnaspaoClient } from '../../lib/unaspaoClient.js';
 import { createSessionStore } from '../../lib/sessionStore.js';
 import { resolveTenantConfig } from '../../lib/tenantResolver.js';
 import { handleIncomingMessage } from '../../lib/botFlow.js';
-import { handleWithGemini } from '../../lib/aiAgent.js';
+import { handleWithGemini, handleWithGroq } from '../../lib/aiAgent.js';
 
 function safeEqual(a, b) {
     const ba = Buffer.from(String(a || ''));
@@ -52,11 +52,28 @@ export default async function handler(req, res) {
     const evolution = createEvolutionClient(tenantConfig);
 
     try {
-        let result;
+        let result = null;
         let engine = 'menu';
         let fallbackReason = null;
 
-        if (tenantConfig.gemini.apiKey) {
+        if (tenantConfig.groq.apiKey) {
+            try {
+                result = await handleWithGroq({
+                    phone: incoming.phone,
+                    pushName: incoming.pushName,
+                    text: incoming.text,
+                    config: tenantConfig,
+                    unaspao,
+                    store: scopedStore,
+                });
+                engine = 'groq';
+            } catch (aiErr) {
+                fallbackReason = `groq: ${aiErr.message}`;
+                console.error('[groq-fallback]', tenantConfig.evolution.instance, aiErr.message);
+            }
+        }
+
+        if (!result && tenantConfig.gemini.apiKey) {
             try {
                 result = await handleWithGemini({
                     phone: incoming.phone,
@@ -68,18 +85,12 @@ export default async function handler(req, res) {
                 });
                 engine = 'gemini';
             } catch (aiErr) {
-                fallbackReason = aiErr.message;
+                fallbackReason = `gemini: ${aiErr.message}`;
                 console.error('[gemini-fallback]', tenantConfig.evolution.instance, aiErr.message);
-                result = await handleIncomingMessage({
-                    phone: incoming.phone,
-                    pushName: incoming.pushName,
-                    text: incoming.text,
-                    config: tenantConfig,
-                    unaspao,
-                    store: scopedStore,
-                });
             }
-        } else {
+        }
+
+        if (!result) {
             result = await handleIncomingMessage({
                 phone: incoming.phone,
                 pushName: incoming.pushName,

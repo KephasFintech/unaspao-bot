@@ -12,6 +12,7 @@ export default function handler(_req, res) {
             database: Boolean(config.databaseUrl),
             webhookToken: Boolean(config.webhookToken),
             geminiAi: Boolean(config.gemini.apiKey),
+            groqAi: Boolean(config.groq.apiKey),
         },
     });
 }
